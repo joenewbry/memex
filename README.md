@@ -38,6 +38,8 @@ memex start
 **macOS:** Install Tesseract for OCR: `brew install tesseract`.  
 Grant **Screen Recording** permission to Terminal (or Cursor) in System Settings → Privacy & Security.
 
+**Optional — Audio capture:** During install you can enable audio capture (transcribes mic audio to searchable text). If enabled, grant **Microphone** permission when you run `memex start`. Audio is stored in the same ChromaDB; you can search screen-only, audio-only, or both.
+
 Use `memex stop` to stop, `memex status` to check if it’s running.
 
 ---

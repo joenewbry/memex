@@ -12,6 +12,7 @@ from cli.display.components import (
 )
 from cli.display.colors import COLORS
 from cli.services.health import HealthService
+from cli.services.audio import AudioService
 
 console = Console()
 
@@ -57,6 +58,15 @@ def status():
         print_status_line("ChromaDB", StatusIndicator.RUNNING, "Connected", chroma.details)
     else:
         print_status_line("ChromaDB", StatusIndicator.STOPPED, "Disconnected")
+
+    # Audio capture (if enabled)
+    audio = AudioService()
+    if audio.is_enabled():
+        a_running, a_pid = audio.is_running()
+        if a_running:
+            print_status_line("Audio capture", StatusIndicator.RUNNING, "Running", f"pid {a_pid}")
+        else:
+            print_status_line("Audio capture", StatusIndicator.STOPPED, "Stopped")
 
     # Check storage
     storage_bytes = health.get_storage_size()

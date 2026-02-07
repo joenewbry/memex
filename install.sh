@@ -131,15 +131,37 @@ stop_capture() {
   fi
 }
 
+start_audio() {
+  if [ -f "$PID_DIR/audio.pid" ] && kill -0 "$(cat "$PID_DIR/audio.pid")" 2>/dev/null; then
+    echo "Audio capture already running"
+    return 0
+  fi
+  cd "$MEMEX_HOME/refinery" && nohup "$VENV_PYTHON" run_audio.py >> "$MEMEX_HOME/logs/audio.log" 2>&1 &
+  echo $! > "$PID_DIR/audio.pid"
+  echo "Audio capture started (grant Microphone permission if prompted)"
+}
+
+stop_audio() {
+  if [ -f "$PID_DIR/audio.pid" ]; then
+    pid=$(cat "$PID_DIR/audio.pid")
+    kill "$pid" 2>/dev/null && echo "Audio capture stopped" || true
+    rm -f "$PID_DIR/audio.pid"
+  fi
+}
+
 case "${1:-}" in
   start)
     start_chroma
     start_capture
+    if [ -f "$MEMEX_HOME/audio.enabled" ]; then
+      start_audio
+    fi
     echo ""
     echo "Memex is running. Use 'memex stop' to stop."
     ;;
   stop)
     stop_capture
+    stop_audio
     stop_chroma
     ;;
   status)
@@ -155,6 +177,14 @@ case "${1:-}" in
       running=1
     else
       echo "Screen capture: stopped"
+    fi
+    if [ -f "$MEMEX_HOME/audio.enabled" ]; then
+      if [ -f "$PID_DIR/audio.pid" ] && kill -0 "$(cat "$PID_DIR/audio.pid")" 2>/dev/null; then
+        echo "Audio capture: running"
+        running=1
+      else
+        echo "Audio capture: stopped"
+      fi
     fi
     [ $running -eq 0 ] && exit 1
     ;;
@@ -205,6 +235,18 @@ main() {
   fi
 
   write_memex_script
+
+  echo ""
+  if [ -t 0 ]; then
+    printf "  Enable audio capture? (transcribes mic/system audio to searchable text) [y/N]: "
+    read -r enable_audio
+    if [ "$enable_audio" = "y" ] || [ "$enable_audio" = "Y" ]; then
+      touch "$MEMEX_HOME/audio.enabled"
+      log_ok "Audio capture enabled. You may be prompted for Microphone permission when you run 'memex start'."
+    fi
+  else
+    log_info "To enable audio capture later: touch $MEMEX_HOME/audio.enabled"
+  fi
 
   echo ""
   log_ok "Installation complete."

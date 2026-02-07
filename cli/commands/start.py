@@ -12,6 +12,7 @@ from cli.display.components import print_header, print_success, print_error
 from cli.display.colors import COLORS
 from cli.services.capture import CaptureService
 from cli.services.health import HealthService
+from cli.services.audio import AudioService
 from cli.config import get_settings
 
 console = Console()
@@ -93,6 +94,19 @@ def start(
                 print_success(f"Monitoring {len(screens)} screens")
             else:
                 print_success("Monitoring screens (will detect on first capture)")
+
+            # Start audio capture if enabled
+            audio = AudioService()
+            if audio.is_enabled():
+                a_ok, a_msg = audio.start()
+                if a_ok:
+                    print_success(f"Audio capture started ({a_msg})")
+                    console.print("  [dim]Grant Microphone permission if prompted.[/dim]")
+                else:
+                    if "Already running" in a_msg:
+                        print_success("Audio capture already running")
+                    else:
+                        console.print(f"  [{COLORS['warning']}]![/] Audio: {a_msg}")
 
             console.print()
             console.print("  Memex is now recording. Run [bold]memex status[/bold] to check.")

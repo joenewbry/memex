@@ -7,6 +7,7 @@ from cli.display.components import print_header, print_success, print_error, for
 from cli.display.colors import COLORS
 from cli.services.capture import CaptureService
 from cli.services.health import HealthService
+from cli.services.audio import AudioService
 
 console = Console()
 
@@ -41,6 +42,17 @@ def stop(
         if today_count > 0:
             console.print()
             console.print(f"  Today's captures: [bold]{format_number(today_count)}[/bold]")
+
+    # Stop audio capture if running
+    audio = AudioService()
+    if audio.is_enabled():
+        a_running, a_pid = audio.is_running()
+        if a_running:
+            a_ok, a_msg = audio.stop()
+            if a_ok:
+                print_success(f"Audio capture stopped (pid {a_pid})")
+            else:
+                console.print(f"  [{COLORS['muted']}]○[/] Audio: {a_msg}")
 
     # Optionally stop ChromaDB
     if stop_chroma:
