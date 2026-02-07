@@ -145,7 +145,7 @@ class SearchTool:
             start_date: Optional start date (YYYY-MM-DD)
             end_date: Optional end date (YYYY-MM-DD)
             limit: Maximum results to return
-            data_type: Filter by type - "ocr" or None (kept for API compatibility)
+            data_type: Filter by type - "ocr" or "screen" (screen only), "audio" (audio only), or None (both)
         """
         try:
             logger.info(f"Searching: query='{query}', start_date={start_date}, end_date={end_date}, limit={limit}, data_type={data_type}")
@@ -187,9 +187,12 @@ class SearchTool:
                 end_dt = datetime.fromisoformat(end_date + "T23:59:59")
                 where_filters.append({"timestamp": {"$lte": end_dt.timestamp()}})
             
-            # Add data_type filter (only OCR supported)
-            if data_type and data_type == "ocr":
-                where_filters.append({"data_type": "ocr"})
+            # Add data_type / source_type filter: "ocr" or "screen" = screen only, "audio" = audio only
+            if data_type:
+                if data_type in ("ocr", "screen"):
+                    where_filters.append({"data_type": "ocr"})
+                elif data_type == "audio":
+                    where_filters.append({"data_type": "audio"})
             
             # Build final where clause
             where_clause = None
