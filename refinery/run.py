@@ -19,6 +19,7 @@ All data is stored in a ChromaDB collection derived from instance config for sea
 import asyncio
 import logging
 import json
+import os
 import platform
 import threading
 import time
@@ -81,33 +82,136 @@ class FlowRunner:
         self._semaphore = asyncio.Semaphore(max_concurrent_ocr)
 
         # Resolve collection name from instance config
+        self._instance_config = self._load_instance_config()
         self._collection_name = self._resolve_collection_name()
+        self._prometheus_targets = self._resolve_prometheus_sync_targets()
+        self._prometheus_token = self._load_prometheus_token()
 
         # Detect OCR backend (Apple Vision on macOS, Tesseract elsewhere)
         backend = detect_backend()
         backend_info = get_backend_info()
         logger.info(f"OCR backend: {backend_info['description']}")
+        if self._prometheus_targets and self._prometheus_token:
+            logger.info(f"Prometheus sync enabled for {self._instance_config.get('instance_name', 'unknown')}")
 
         # Initialize threading for background OCR processing
         self.ocr_thread = None
         self.ocr_queue = []
         self.ocr_lock = threading.Lock()
+
+    def _load_instance_config(self) -> Dict[str, Any]:
+        """Load instance config from ~/.memex/instance.json."""
+        inst_path = Path.home() / ".memex" / "instance.json"
+        if not inst_path.exists():
+            return {}
+        try:
+            with open(inst_path) as f:
+                return json.load(f)
+        except Exception as e:
+            logger.warning(f"Could not read instance config: {e}")
+            return {}
     
     def _resolve_collection_name(self) -> str:
         """Derive ChromaDB collection name from instance config."""
         try:
-            inst_path = Path.home() / ".memex" / "instance.json"
-            if inst_path.exists():
-                with open(inst_path) as f:
-                    data = json.load(f)
-                instance_name = data.get("instance_name", "")
-                if instance_name:
-                    name = f"{instance_name}_ocr_history"
-                    logger.info(f"Collection name from instance config: {name}")
-                    return name
+            instance_name = self._instance_config.get("instance_name", "")
+            if instance_name:
+                name = f"{instance_name}_ocr_history"
+                logger.info(f"Collection name from instance config: {name}")
+                return name
         except Exception as e:
             logger.warning(f"Could not read instance config for collection name: {e}")
         return "screen_ocr_history"
+
+    def _load_prometheus_token(self) -> str:
+        """Load Prometheus API token from env or ~/.memex/credentials.json."""
+        token = os.environ.get("MEMEX_PROMETHEUS_TOKEN")
+        if token:
+            return token
+
+        creds_path = Path.home() / ".memex" / "credentials.json"
+        if not creds_path.exists():
+            return ""
+
+        try:
+            with open(creds_path) as f:
+                creds = json.load(f)
+            return creds.get("prometheus", {}).get("api_key", "")
+        except Exception as e:
+            logger.warning(f"Could not read Prometheus token from credentials.json: {e}")
+            return ""
+
+    def _resolve_prometheus_sync_targets(self) -> List[str]:
+        """Build preferred Prometheus sync targets for jetson mode."""
+        if self._instance_config.get("hosting_mode") != "jetson":
+            return []
+
+        targets: List[str] = []
+        host = self._instance_config.get("jetson_host", "").strip()
+        port = self._instance_config.get("jetson_mcp_port", 8082)
+        tunnel_url = self._instance_config.get("jetson_tunnel_url", "").strip().rstrip("/")
+
+        if host:
+            targets.append(f"http://{host}:{port}")
+        if tunnel_url:
+            targets.append(tunnel_url)
+
+        return targets
+
+    def _get_doc_id(self, ocr_data: Dict[str, Any]) -> str:
+        """Generate a stable document ID that matches the OCR filename stem."""
+        timestamp = ocr_data["timestamp"].replace(":", "-").replace(".", "-")
+        return f"{timestamp}_{ocr_data['screen_name']}"
+
+    def _build_sync_document(self, ocr_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Build a sync API payload for one OCR document."""
+        timestamp_dt = datetime.fromisoformat(ocr_data["timestamp"])
+        metadata = {
+            "timestamp": timestamp_dt.timestamp(),
+            "timestamp_iso": ocr_data["timestamp"],
+            "screen_name": ocr_data["screen_name"],
+            "word_count": ocr_data["word_count"],
+            "text_length": ocr_data["text_length"],
+            "data_type": "ocr",
+        }
+        raw_json = dict(ocr_data)
+        raw_json.pop("doc_id", None)
+        return {
+            "id": self._get_doc_id(ocr_data),
+            "text": ocr_data["text"],
+            "metadata": metadata,
+            "raw_json": raw_json,
+        }
+
+    def sync_to_prometheus(self, ocr_data: Dict[str, Any]) -> bool:
+        """Sync one OCR document to Prometheus so raw files and Chroma stay aligned."""
+        instance_name = self._instance_config.get("instance_name", "").strip()
+        if not instance_name or not self._prometheus_targets or not self._prometheus_token:
+            return False
+
+        payload = {"documents": [self._build_sync_document(ocr_data)]}
+        headers = {
+            "Authorization": f"Bearer {self._prometheus_token}",
+            "Content-Type": "application/json",
+        }
+
+        last_error = ""
+        for base_url in self._prometheus_targets:
+            try:
+                resp = requests.post(
+                    f"{base_url}/{instance_name}/sync",
+                    headers=headers,
+                    json=payload,
+                    timeout=10,
+                )
+                if resp.ok:
+                    logger.debug(f"[{ocr_data['timestamp']}] Synced OCR data to Prometheus via {base_url}")
+                    return True
+                last_error = f"{base_url} -> HTTP {resp.status_code}: {resp.text[:200]}"
+            except Exception as e:
+                last_error = f"{base_url} -> {e}"
+
+        raise Exception(last_error or "Prometheus sync failed")
 
     async def ensure_directories(self):
         """Ensure output directories exist."""
@@ -160,6 +264,12 @@ class FlowRunner:
         # This is separate from OCR processing so ChromaDB failures don't affect OCR
         if ocr_success and result:
             try:
+                if self.sync_to_prometheus(result):
+                    return
+            except Exception as sync_error:
+                logger.warning(f"[{timestamp}] Prometheus sync failed for {screen_name}: {sync_error}")
+
+            try:
                 self.store_in_chroma_sync(result)
             except Exception as chroma_error:
                 logger.warning(f"[{timestamp}] ChromaDB storage failed for {screen_name}, but OCR data was saved: {chroma_error}")
@@ -206,7 +316,7 @@ class FlowRunner:
                 metadata["has_screenshot"] = True
 
             # Store in ChromaDB
-            doc_id = ocr_data["timestamp"] + "_" + ocr_data["screen_name"]
+            doc_id = self._get_doc_id(ocr_data)
 
             collection.add(
                 documents=[content],
@@ -287,7 +397,7 @@ class FlowRunner:
 
             await chroma_client.add_document(
                 collection_name=self._collection_name,
-                doc_id=ocr_data["timestamp"] + "_" + ocr_data["screen_name"],
+                doc_id=self._get_doc_id(ocr_data),
                 content=content,
                 metadata=metadata
             )
@@ -302,6 +412,10 @@ class FlowRunner:
         """Load existing OCR data from refinery/data/ocr directory into ChromaDB.
         Optimized to only process files newer than the most recent sync timestamp."""
         try:
+            if self._prometheus_targets and self._prometheus_token:
+                logger.info("Skipping startup OCR backfill because Prometheus sync is enabled")
+                return
+
             logger.info("Checking for existing OCR data to load...")
             
             # Get all JSON files from the OCR data directory
@@ -446,7 +560,7 @@ class FlowRunner:
                             ocr_data = json.load(f)
                         
                         # Create document ID
-                        doc_id = ocr_data["timestamp"] + "_" + ocr_data["screen_name"]
+                        doc_id = self._get_doc_id(ocr_data)
                         
                         # Quick check against cache if available
                         if doc_id in existing_ids_cache:

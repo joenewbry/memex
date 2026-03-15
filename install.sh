@@ -44,12 +44,60 @@ in_repo() {
   [ -d "refinery" ] && [ -d "mcp-server" ] && [ -d "cli" ] && [ -f "refinery/flow-requirements.txt" ] && [ -f "mcp-server/requirements.txt" ]
 }
 
+# Copy a source tree into the install dir without clobbering live data or caches.
+sync_tree() {
+  src="$1"
+  dest="$2"
+  mkdir -p "$dest"
+
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -a \
+      --exclude '.venv' \
+      --exclude '__pycache__' \
+      --exclude '.pytest_cache' \
+      --exclude 'data' \
+      --exclude 'logs' \
+      --exclude 'chroma' \
+      "$src"/ "$dest"/
+  else
+    tar -C "$src" \
+      --exclude '.venv' \
+      --exclude '__pycache__' \
+      --exclude '.pytest_cache' \
+      --exclude 'data' \
+      --exclude 'logs' \
+      --exclude 'chroma' \
+      -cf - . | tar -C "$dest" -xf -
+  fi
+}
+
+copy_runtime_files() {
+  src_root="$1"
+
+  mkdir -p "$MEMEX_HOME"
+  sync_tree "$src_root/cli" "$MEMEX_HOME/cli"
+  sync_tree "$src_root/mcp-server" "$MEMEX_HOME/mcp-server"
+  mkdir -p "$MEMEX_HOME/refinery"
+  sync_tree "$src_root/refinery/lib" "$MEMEX_HOME/refinery/lib"
+
+  cp "$src_root/refinery/run.py" "$MEMEX_HOME/refinery/run.py"
+  cp "$src_root/refinery/flow-requirements.txt" "$MEMEX_HOME/refinery/flow-requirements.txt"
+  [ -f "$src_root/refinery/load_ocr_data.py" ] && cp "$src_root/refinery/load_ocr_data.py" "$MEMEX_HOME/refinery/load_ocr_data.py" || true
+  [ -f "$src_root/setup.sh" ] && cp "$src_root/setup.sh" "$MEMEX_HOME/" || true
+  [ -f "$src_root/install.sh" ] && cp "$src_root/install.sh" "$MEMEX_HOME/" || true
+
+  mkdir -p \
+    "$MEMEX_HOME/refinery/data/ocr" \
+    "$MEMEX_HOME/refinery/data/images" \
+    "$MEMEX_HOME/refinery/data/audio" \
+    "$MEMEX_HOME/refinery/logs" \
+    "$MEMEX_HOME/refinery/chroma"
+}
+
 # Install from current directory
 install_from_cwd() {
   log_info "Installing from current directory into ${MEMEX_HOME}"
-  mkdir -p "$MEMEX_HOME"
-  cp -R refinery mcp-server cli "$MEMEX_HOME/"
-  [ -f "setup.sh" ] && cp setup.sh "$MEMEX_HOME/" || true
+  copy_runtime_files "$PWD"
 }
 
 # Install by cloning repo
@@ -74,8 +122,7 @@ install_from_repo() {
   fi
 
   log_info "Copying files to ${MEMEX_HOME}"
-  mkdir -p "$MEMEX_HOME"
-  cp -R "$tmpdir/repo/refinery" "$tmpdir/repo/mcp-server" "$tmpdir/repo/cli" "$MEMEX_HOME/"
+  copy_runtime_files "$tmpdir/repo"
 }
 
 # Create single venv and install dependencies
@@ -103,7 +150,8 @@ write_memex_script() {
 # Memex launcher - full CLI (chat, start, status, doctor, etc.)
 
 MEMEX_HOME="\${MEMEX_HOME:-\$HOME/.memex}"
-export PYTHONPATH="\$MEMEX_HOME:\$PYTHONPATH"
+cd "\$MEMEX_HOME" || exit 1
+export PYTHONPATH="\$MEMEX_HOME:\${PYTHONPATH:-}"
 exec "\$MEMEX_HOME/.venv/bin/python" -m cli.main "\$@"
 MEMEX_SCRIPT
   chmod +x "$MEMEX_HOME/bin/memex"
