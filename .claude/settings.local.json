@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git checkout:*)",
+      "Bash(pip install:*)",
+      "Bash(python3 -m pip install:*)",
+      "Bash(python3 -m cli:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(chmod:*)",
+      "Bash(/Users/Joseph.Newbry@alaskaair.com/dev/flow/bin/memex status:*)",
+      "Bash(/Users/Joseph.Newbry@alaskaair.com/dev/flow/bin/memex:*)",
+      "Bash(find:*)",
+      "Bash(grep:*)"
+    ]
+  }
+}
